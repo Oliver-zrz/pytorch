@@ -40,9 +40,18 @@ _VERSION = 1
 # produced; import still compares each entry byte for byte, so later compiles
 # into the same directory do not invalidate the mark.
 _READY = ".runtime_cache_bundle"
-_BINARY_SUFFIXES = (".cubin", ".hsaco", ".zebin")
 _NATIVE_SUFFIXES = (".so", ".pyd", ".dll", ".dylib")
 _AUTOTUNE_SUFFIX = ".autotune.json"
+
+
+def _binary_suffixes() -> tuple[str, ...]:
+    from torch._dynamo.device_interface import get_registered_device_interfaces
+
+    return tuple(
+        f".{ext}"
+        for _, interface in get_registered_device_interfaces()
+        for ext in interface.triton_binary_extensions
+    )
 
 
 def _create_root(root: Path) -> None:
@@ -164,6 +173,7 @@ def export_runtime_cache(*, context: Any = None, exclude: Iterable[str] = ()) ->
     # Triton kernel.
     _create_root(root)
     excluded = {_cache_key(key) for key in exclude}
+    binary_suffixes = _binary_suffixes()
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     if not suffix:
         raise RuntimeError(
@@ -206,7 +216,7 @@ def export_runtime_cache(*, context: Any = None, exclude: Iterable[str] = ()) ->
                 if not isinstance(children, dict) or group not in children:
                     raise RuntimeError(f"Incomplete Triton runtime-cache group: {path}")
                 members = list(children)
-                if not any(member.endswith(_BINARY_SUFFIXES) for member in members):
+                if not any(member.endswith(binary_suffixes) for member in members):
                     raise RuntimeError(
                         f"Triton runtime-cache group has no compiled binary: {path}"
                     )
@@ -248,7 +258,7 @@ def export_runtime_cache(*, context: Any = None, exclude: Iterable[str] = ()) ->
         if leftover and (
             consumed
             or any(
-                name.endswith(_BINARY_SUFFIXES + _NATIVE_SUFFIXES) for name in leftover
+                name.endswith(binary_suffixes + _NATIVE_SUFFIXES) for name in leftover
             )
         ):
             raise RuntimeError(
@@ -342,6 +352,7 @@ def _decode(
     records = header["records"]
     references = set()
     record_names = set()
+    binary_suffixes = _binary_suffixes()
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     for record in records:
         key = _cache_key(record["key"])
@@ -351,7 +362,7 @@ def _decode(
             members = record["members"]
             if group not in members or len(members) != len(set(members)):
                 raise RuntimeError("Incomplete Triton runtime-cache kernel group")
-            if not any(name.endswith(_BINARY_SUFFIXES) for name in members):
+            if not any(name.endswith(binary_suffixes) for name in members):
                 raise RuntimeError("Triton runtime-cache kernel group has no binary")
             name = "__grp__" + group
         elif kind in ("native", "autotune"):

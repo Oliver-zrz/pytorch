@@ -43,6 +43,10 @@ class DeviceInterface:
     backends to be integrated with Inductor in a device-agnostic semantic.
     """
 
+    # Triton kernel binary extensions (without the leading dot) used by
+    # runtime cache transport. Reading these must not initialize the device.
+    triton_binary_extensions: tuple[str, ...] = ()
+
     @staticmethod
     def supports_pad_mm(device: torch.types.Device = None) -> bool:
         """Whether Inductor's pad_mm pass may benchmark shapes for this device.
@@ -413,6 +417,8 @@ class DeviceGuard:
 
 
 class CudaInterface(DeviceInterface):
+    triton_binary_extensions = ("cubin", "hsaco")
+
     @classmethod
     def exposes_device_guard(cls) -> bool:
         return True  # ``device`` is a real current-device guard
@@ -691,6 +697,8 @@ else:
 
 
 class XpuInterface(DeviceInterface):
+    triton_binary_extensions = ("zebin",)
+
     @classmethod
     def exposes_device_guard(cls) -> bool:
         return True  # ``device`` is a real current-device guard

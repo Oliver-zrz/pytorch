@@ -7586,7 +7586,7 @@ def _triton_cache_namespace(directory):
         yield
 
 
-def _write_triton_runtime_entries():
+def _write_triton_runtime_entries(binary="kernel.cubin"):
     # The three kinds of entry Triton's FileCacheManager commits at runtime.
     from triton.runtime.cache import get_cache_manager
 
@@ -7594,7 +7594,7 @@ def _write_triton_runtime_entries():
     native = "launcher" + sysconfig.get_config_var("EXT_SUFFIX")
     files = {
         "kernel.json": cache.put(b'{"name":"kernel"}', "kernel.json"),
-        "kernel.cubin": cache.put(b"kernel binary", "kernel.cubin"),
+        binary: cache.put(b"kernel binary", binary),
     }
     cache.put_group("kernel.json", files)
     cache.put(b"native binary", native)
@@ -7697,6 +7697,59 @@ class TestTritonRuntimeCacheTransport(TestCase):
         with _triton_cache_namespace(directory):
             key, native = _write_triton_runtime_entries()
             return export_runtime_cache(context=self.CONTEXT, **kwargs), key, native
+
+    @contextlib.contextmanager
+    def _custom_backend(self):
+        from torch._dynamo import device_interface
+
+        class CustomInterface(device_interface.DeviceInterface):
+            triton_binary_extensions = ("custombin",)
+
+        # Initialize built-in interfaces before saving the registry.
+        device_interface.get_registered_device_interfaces()
+        with mock.patch.dict(device_interface.device_interfaces):
+            device_interface.register_interface_for_device("custom", CustomInterface)
+            yield
+
+    def test_registered_device_binary(self):
+        from torch.compiler._triton_runtime_cache import (
+            export_runtime_cache,
+            import_runtime_cache,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            consumer = pathlib.Path(tmp, "consumer")
+            with _triton_cache_namespace(pathlib.Path(tmp, "producer")):
+                key, _ = _write_triton_runtime_entries("kernel.custombin")
+                with self.assertRaisesRegex(RuntimeError, "no compiled binary"):
+                    export_runtime_cache()
+                with self._custom_backend():
+                    bundle = export_runtime_cache()
+
+            with _triton_cache_namespace(consumer):
+                with self.assertRaisesRegex(RuntimeError, "has no binary"):
+                    import_runtime_cache(bundle)
+                with self._custom_backend():
+                    import_runtime_cache(bundle)
+                self.assertEqual(
+                    (consumer / key / "kernel.custombin").read_bytes(), b"kernel binary"
+                )
+
+    def test_orphan_registered_device_binary(self):
+        from triton.runtime.cache import get_cache_manager
+
+        from torch.compiler._triton_runtime_cache import export_runtime_cache
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            _triton_cache_namespace(tmp),
+            self._custom_backend(),
+        ):
+            get_cache_manager("ab" * 32).put(b"binary", "kernel.custombin")
+            with self.assertRaisesRegex(
+                RuntimeError, "Unrecognized Triton runtime-cache"
+            ):
+                export_runtime_cache()
 
     @parametrize("consumer_exists", (False, True))
     def test_roundtrip_hydrates_a_fresh_cache(self, consumer_exists):
